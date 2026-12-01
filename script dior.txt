@@ -1,0 +1,151 @@
+FUNCTION z_get_archive_doc_url.
+*"----------------------------------------------------------------------
+*"*"Local Interface:
+*"  IMPORTING
+*"     REFERENCE(IV_SAP_OBJECT) TYPE  TOA01-SAP_OBJECT OPTIONAL
+*"     REFERENCE(IV_OBJECT_ID) TYPE  TOA01-OBJECT_ID OPTIONAL
+*"  EXPORTING
+*"     REFERENCE(EV_URL) TYPE  STRING
+*"----------------------------------------------------------------------
+
+  DATA: lv_sap_object   TYPE toa01-sap_object,
+        lv_object_id    TYPE toa01-object_id,
+        lv_vbeln        TYPE vbrk-vbeln,
+        lv_crep_id      TYPE toa01-archiv_id,
+        lv_doc_id       TYPE toa01-arc_doc_id,
+        lv_ar_object    TYPE toa01-ar_object,
+        lv_absolute_uri TYPE saeuri.
+  DATA es_return TYPE bapiret2.
+  DATA: lr_ar_object TYPE RANGE OF toa01-ar_object,
+        ls_ar_object LIKE LINE OF lr_ar_object.
+
+  CLEAR: ev_url.
+
+*----------------------------------------------------------------------
+* 1. Input checks / normalisation
+*----------------------------------------------------------------------
+  lv_sap_object = iv_sap_object.
+  TRANSLATE lv_sap_object TO UPPER CASE.
+
+  lv_object_id = iv_object_id.
+  CONDENSE lv_object_id NO-GAPS.
+
+  IF lv_sap_object IS INITIAL OR lv_object_id IS INITIAL.
+    es_return-type    = 'E'.
+    es_return-message = 'IV_SAP_OBJECT and IV_OBJECT_ID are mandatory'.
+    RETURN.
+  ENDIF.
+
+* Billing document: OBJECT_ID in TOA01 = VBELN with leading zeros
+  IF lv_sap_object = 'VBRK'.
+    lv_vbeln = lv_object_id.
+    CALL FUNCTION 'CONVERSION_EXIT_ALPHA_INPUT'
+      EXPORTING
+        input  = lv_vbeln
+      IMPORTING
+        output = lv_vbeln.
+
+    SELECT SINGLE vbeln FROM vbrk INTO lv_vbeln
+      WHERE vbeln = lv_vbeln.
+    IF sy-subrc <> 0.
+      es_return-type = 'E'.
+      CONCATENATE 'Invoice' lv_vbeln 'does not exist in VBRK'
+        INTO es_return-message SEPARATED BY space.
+      RETURN.
+    ENDIF.
+
+    lv_object_id = lv_vbeln.
+  ENDIF.
+
+** Optional filter on document type
+*  IF iv_ar_object IS NOT INITIAL.
+*    ls_ar_object-sign   = 'I'.
+*    ls_ar_object-option = 'EQ'.
+*    ls_ar_object-low    = iv_ar_object.
+*    TRANSLATE ls_ar_object-low TO UPPER CASE.
+*    APPEND ls_ar_object TO lr_ar_object.
+*  ENDIF.
+
+*----------------------------------------------------------------------
+* 2. Read the link table TOA01 -> content repository + document ID
+*----------------------------------------------------------------------
+  SELECT archiv_id arc_doc_id ar_object
+    FROM toa01 UP TO 1 ROWS
+    INTO (lv_crep_id, lv_doc_id, lv_ar_object)
+    WHERE sap_object = lv_sap_object
+      AND object_id  = lv_object_id
+*      AND ar_object IN lr_ar_object
+    ORDER BY ar_date DESCENDING.
+  ENDSELECT.
+
+  IF sy-subrc <> 0 OR lv_doc_id IS INITIAL.
+    es_return-type = 'E'.
+    CONCATENATE 'No archived document found in TOA01 for'
+                lv_sap_object lv_object_id
+      INTO es_return-message SEPARATED BY space.
+    RETURN.
+  ENDIF.
+
+*----------------------------------------------------------------------
+* 3. ArchiveLink authorisation (display) for the calling user
+*----------------------------------------------------------------------
+*  AUTHORITY-CHECK OBJECT 'S_WFAR_OBJ'
+*    ID 'OAARCHIV'   FIELD lv_crep_id
+*    ID 'OAOBJEKTE'  FIELD lv_sap_object
+*    ID 'OADOKUMENT' FIELD lv_ar_object
+*    ID 'ACTVT'      FIELD '03'.
+*  IF sy-subrc <> 0.
+*    es_return-type = 'E'.
+*    CONCATENATE 'No authorization S_WFAR_OBJ for'
+*                lv_sap_object lv_ar_object
+*      INTO es_return-message SEPARATED BY space.
+*    RETURN.
+*  ENDIF.
+
+*----------------------------------------------------------------------
+* 4. Generate the URL
+*----------------------------------------------------------------------
+    CALL FUNCTION 'SCMS_URL_GENERATE'
+      EXPORTING
+        command         = 'get' "'docGet'
+        contrep         = lv_crep_id
+        docid           = lv_doc_id
+        compid          = 'data'
+        accessmode      = 'r'
+      IMPORTING
+        absolute_uri    = lv_absolute_uri
+      EXCEPTIONS
+        error_parameter = 1
+        error_signature = 2
+        OTHERS          = 3.
+
+    IF sy-subrc <> 0 OR lv_absolute_uri IS INITIAL.
+      es_return-type = 'E'.
+      CASE sy-subrc.
+        WHEN 1.
+          es_return-message = 'SCMS_URL_GENERATE: parameter error'.
+        WHEN 2.
+          es_return-message =
+            'SCMS_URL_GENERATE: signature error (check STRUST system PSE)'.
+        WHEN OTHERS.
+          es_return-message = 'SCMS_URL_GENERATE: URL could not be generated'.
+      ENDCASE.
+      RETURN.
+    ENDIF.
+
+*----------------------------------------------------------------------
+* 5. Output
+*----------------------------------------------------------------------
+    ev_url     = lv_absolute_uri.
+*  ev_contrep = lv_crep_id.
+*  ev_doc_id  = lv_doc_id.
+
+    es_return-type    = 'S'.
+    es_return-message = 'URL generated successfully'.
+
+
+
+
+
+
+  ENDFUNCTION.
